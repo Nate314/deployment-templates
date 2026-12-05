@@ -1,0 +1,111 @@
+# Reusable workflow: build a site repo and deploy it to its Firebase Hosting site in project nathangawith-com.
+#
+# Trust model (enforced in Nate314/nathangawith-infra, main/ci.tf):
+#   - Google only issues deploy credentials to tokens from THIS file on master, from an allowlisted repo ID.
+#   - sites.json (written by Terraform) maps each allowed repo to the one Hosting site it may deploy to.
+#   - The repo's own code (npm ci / build) runs in the build job, which never holds a credential.
+#
+# Caller (in a site repo, .github/workflows/firebase-hosting.yml):
+#   on: { push: { branches: [master] }, pull_request: }
+#   permissions: { contents: read, id-token: write }
+#   jobs:
+#     deploy:
+#       uses: Nate314/deployment-templates/.github/workflows/firebase-hosting.yml@master
+#       with:
+#         node-version: '22'   # or node-version-file: .nvmrc; omit both when there is no build step
+name: Firebase Hosting
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: ''
+      node-version-file:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: firebase-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      public: ${{ steps.public.outputs.dir }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: inputs.node-version != '' || inputs.node-version-file != ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: npm
+      - if: inputs.node-version != '' || inputs.node-version-file != ''
+        run: npm ci && npm run build
+      - id: public
+        run: echo "dir=$(jq -r '.hosting.public' firebase.json)" >> "$GITHUB_OUTPUT"
+      # Hidden files (.git, .github, ...) are excluded by default.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: |
+            firebase.json
+            ${{ steps.public.outputs.dir }}
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+      - name: Check the repo may deploy this firebase.json
+        working-directory: site
+        env:
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          site=$(curl -fsSL https://raw.githubusercontent.com/Nate314/deployment-templates/master/sites.json \
+            | jq -r --arg id "$REPO_ID" '.[$id].site // empty')
+          if [ -z "$site" ]; then
+            echo "::error::$GITHUB_REPOSITORY ($REPO_ID) is not in sites.json"; exit 1
+          fi
+          # Only a hosting block, for this repo's site, with no deploy hooks (they would run repo code
+          # while holding the credential) and no rewrites to backends.
+          jq -e --arg site "$site" '
+            (keys == ["hosting"]) and (.hosting | type == "object")
+            and .hosting.site == $site
+            and (.hosting | has("predeploy") or has("postdeploy") | not)
+            and ([.hosting.rewrites[]? | select(has("destination") | not)] | length == 0)
+          ' firebase.json > /dev/null || { echo "::error::firebase.json is not allowed for $site"; exit 1; }
+          echo "Deploying $GITHUB_REPOSITORY to $site"
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/1038928222956/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-deployer@nathangawith-com.iam.gserviceaccount.com
+      - name: Deploy
+        working-directory: site
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.number }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            npx -y firebase-tools@15 hosting:channel:deploy "pr-$PR" --expires 7d --project nathangawith-com
+          else
+            npx -y firebase-tools@15 deploy --only hosting --project nathangawith-com
+          fi
