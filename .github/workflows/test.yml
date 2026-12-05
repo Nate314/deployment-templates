@@ -1,0 +1,19 @@
+# Checks firebase-json.jq against the fixtures in tests/: allowed/ must pass, denied/ must fail.
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  firebase-json:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          fail=0
+          for f in tests/allowed/*.json; do jq -e --arg site s -f firebase-json.jq "$f" >/dev/null || { echo "::error::should pass: $f"; fail=1; }; done
+          for f in tests/denied/*.json; do jq -e --arg site s -f firebase-json.jq "$f" >/dev/null && { echo "::error::should fail: $f"; fail=1; }; done
+          exit $fail
