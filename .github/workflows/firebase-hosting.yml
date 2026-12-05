@@ -75,24 +75,26 @@ jobs:
         with:
           name: site
           path: site
-      - name: Check the repo may deploy this firebase.json
-        working-directory: site
+      - uses: actions/checkout@v7
+        with:
+          repository: Nate314/deployment-templates
+          ref: master
+          path: templates
+          persist-credentials: false
+          sparse-checkout: |
+            sites.json
+            firebase-json.jq
+          sparse-checkout-cone-mode: false
+      - name: Check this repo may deploy this firebase.json
         env:
           REPO_ID: ${{ github.repository_id }}
         run: |
-          site=$(curl -fsSL https://raw.githubusercontent.com/Nate314/deployment-templates/master/sites.json \
-            | jq -r --arg id "$REPO_ID" '.[$id].site // empty')
+          site=$(jq -r --arg id "$REPO_ID" '.[$id].site // empty' templates/sites.json)
           if [ -z "$site" ]; then
             echo "::error::$GITHUB_REPOSITORY ($REPO_ID) is not in sites.json"; exit 1
           fi
-          # Only a hosting block, for this repo's site, with no deploy hooks (they would run repo code
-          # while holding the credential) and no rewrites to backends.
-          jq -e --arg site "$site" '
-            (keys == ["hosting"]) and (.hosting | type == "object")
-            and .hosting.site == $site
-            and (.hosting | has("predeploy") or has("postdeploy") | not)
-            and ([.hosting.rewrites[]? | select(has("destination") | not)] | length == 0)
-          ' firebase.json > /dev/null || { echo "::error::firebase.json is not allowed for $site"; exit 1; }
+          jq -e --arg site "$site" -f templates/firebase-json.jq site/firebase.json > /dev/null \
+            || { echo "::error::firebase.json is not allowed for $site (see firebase-json.jq)"; exit 1; }
           echo "Deploying $GITHUB_REPOSITORY to $site"
       - uses: google-github-actions/auth@v3
         with:
