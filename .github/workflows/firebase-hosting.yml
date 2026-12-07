@@ -75,7 +75,9 @@ jobs:
           BUILD: ${{ inputs.build-command || 'npm ci && npm run build' }}
         run: bash -c "$BUILD"
       - id: public
-        run: echo "dir=$(jq -r '.hosting.public' firebase.json)" >> "$GITHUB_OUTPUT"
+        run: | # -e: fail here on bad JSON or a missing "public", not later with an empty upload
+          dir=$(jq -er '.hosting.public' firebase.json)
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Hidden files (.git, .github, ...) are excluded by default.
       - uses: actions/upload-artifact@v7
         with:
