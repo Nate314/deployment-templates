@@ -13,6 +13,8 @@
 #       uses: Nate314/deployment-templates/.github/workflows/firebase-hosting.yml@master
 #       with:
 #         node-version: '22'   # or node-version-file: .nvmrc; omit both when there is no build step
+#         # Optional: java-version: '21', fetch-depth: 0 (full history),
+#         # build-command: mvn -B -f web/pom.xml package (default: npm ci && npm run build)
 name: Firebase Hosting
 
 on:
@@ -22,6 +24,15 @@ on:
         type: string
         default: ''
       node-version-file:
+        type: string
+        default: ''
+      java-version:
+        type: string
+        default: ''
+      fetch-depth:
+        type: number
+        default: 1
+      build-command:
         type: string
         default: ''
 
@@ -44,16 +55,29 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.fetch-depth }}
+      - if: inputs.java-version != ''
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          cache: maven
       - if: inputs.node-version != '' || inputs.node-version-file != ''
         uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
           node-version-file: ${{ inputs.node-version-file }}
           cache: npm
-      - if: inputs.node-version != '' || inputs.node-version-file != ''
-        run: npm ci && npm run build
+          cache-dependency-path: '**/package-lock.json'
+      # Runs the repo's own code, which is why this job holds no credential.
+      - if: inputs.build-command != '' || inputs.node-version != '' || inputs.node-version-file != ''
+        env:
+          BUILD: ${{ inputs.build-command || 'npm ci && npm run build' }}
+        run: bash -c "$BUILD"
       - id: public
-        run: echo "dir=$(jq -r '.hosting.public' firebase.json)" >> "$GITHUB_OUTPUT"
+        run: | # -e: fail here on bad JSON or a missing "public", not later with an empty upload
+          dir=$(jq -er '.hosting.public' firebase.json)
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # Hidden files (.git, .github, ...) are excluded by default.
       - uses: actions/upload-artifact@v7
         with:
