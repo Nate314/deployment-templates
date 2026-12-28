@@ -70,6 +70,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: image
+          path: image
       - uses: actions/checkout@v7
         with:
           repository: Nate314/deployment-templates
@@ -101,7 +102,7 @@ jobs:
           TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           echo "$TOKEN" | docker login --username oauth2accesstoken --password-stdin us-central1-docker.pkg.dev
-          docker load --input image.tar.gz
+          docker load --input image/image.tar.gz
           docker tag image "$IMAGE:latest"
           docker tag image "$IMAGE:$GITHUB_SHA"
           docker push --all-tags "$IMAGE"
