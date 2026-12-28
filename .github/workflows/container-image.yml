@@ -7,7 +7,10 @@
 #   - The repo's own code (docker build) runs in the build job, which never holds a credential.
 #
 # Caller (in an app's repo, .github/workflows/container-image.yml):
-#   on: { push: { branches: [master] }, workflow_dispatch: }
+#   on:
+#     push: { branches: [master] }
+#     schedule: [{ cron: '0 9 * * 0' }] # updates of what the image is built on; the machine restarts at 10:00 UTC
+#     workflow_dispatch:
 #   permissions: { contents: read, id-token: write }
 #   jobs:
 #     image:
@@ -44,8 +47,8 @@ jobs:
       - name: Build
         env:
           CONTEXT: ${{ inputs.context }}
-        run: |
-          docker build --tag image --label "org.opencontainers.image.revision=$GITHUB_SHA" "$CONTEXT"
+        run: | # without provenance, a push is one entry in the registry, which keeps only the two newest of each image
+          docker build --provenance=false --tag image --label "org.opencontainers.image.revision=$GITHUB_SHA" "$CONTEXT"
           docker save image | gzip > "$RUNNER_TEMP/image.tar.gz"
       - uses: actions/upload-artifact@v7
         with:
