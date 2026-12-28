@@ -2,7 +2,8 @@
 #
 # Trust model (enforced in Nate314/nathangawith-infra, main/ci.tf):
 #   - Google only issues deploy credentials to tokens from THIS file on master, from an allowlisted repo ID.
-#   - sites.json (written by Terraform) maps each allowed repo to the one Hosting site it may deploy to.
+#   - sites.json (written by Terraform) maps each allowed repo to the one Hosting site it may deploy to, and to the Cloud Run
+#     service that this site may pass requests on to, if it has one.
 #   - The repo's own code (npm ci / build) runs in the build job, which never holds a credential.
 #
 # Caller (in a site repo, .github/workflows/firebase-hosting.yml):
@@ -117,7 +118,8 @@ jobs:
           if [ -z "$site" ]; then
             echo "::error::$GITHUB_REPOSITORY ($REPO_ID) is not in sites.json"; exit 1
           fi
-          jq -e --arg site "$site" -f templates/firebase-json.jq site/firebase.json > /dev/null \
+          service=$(jq -r --arg id "$REPO_ID" '.[$id].service // empty' templates/sites.json)
+          jq -e --arg site "$site" --arg service "$service" -f templates/firebase-json.jq site/firebase.json > /dev/null \
             || { echo "::error::firebase.json is not allowed for $site (see firebase-json.jq)"; exit 1; }
           echo "Deploying $GITHUB_REPOSITORY to $site"
       - uses: google-github-actions/auth@v3

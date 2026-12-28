@@ -1,9 +1,10 @@
-# Reusable workflow: build a repo's container image and push it to the registry that the machine at Google fetches from
-# (project nathangawith-com; what runs on the machine is in Nate314/home-backends).
+# Reusable workflow: build a repo's container image and push it to the registry in project nathangawith-com. The machine at
+# Google fetches it from there (what runs on it is in Nate314/home-backends). If the repo has a service on Cloud Run, this
+# starts the image there.
 #
 # Trust model (enforced in Nate314/nathangawith-infra, main/images.tf):
 #   - Google only issues push credentials to tokens from THIS file on master, for a run on master of an allowlisted repo ID.
-#   - images.json (written by Terraform) maps each allowed repo to the one image it may push.
+#   - images.json (written by Terraform) maps each allowed repo to the one image it may push, and to its service, if any.
 #   - The repo's own code (docker build) runs in the build job, which never holds a credential.
 #
 # Caller (in an app's repo, .github/workflows/container-image.yml):
@@ -87,6 +88,7 @@ jobs:
             echo "::error::$GITHUB_REPOSITORY ($REPO_ID) is not in images.json"; exit 1
           fi
           echo "name=us-central1-docker.pkg.dev/nathangawith-com/backends/$name" >> "$GITHUB_OUTPUT"
+          echo "service=$(jq -r --arg id "$REPO_ID" '.[$id].service // empty' templates/images.json)" >> "$GITHUB_OUTPUT"
       - id: auth
         uses: google-github-actions/auth@v3
         with:
@@ -103,3 +105,10 @@ jobs:
           docker tag image "$IMAGE:latest"
           docker tag image "$IMAGE:$GITHUB_SHA"
           docker push --all-tags "$IMAGE"
+      - name: Start it on Cloud Run
+        if: steps.image.outputs.service != ''
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          SERVICE: ${{ steps.image.outputs.service }}
+        run: | # fails when the image does not start, and the one before keeps running
+          gcloud run services update "$SERVICE" --image "$IMAGE:$GITHUB_SHA" --project nathangawith-com --region us-central1
