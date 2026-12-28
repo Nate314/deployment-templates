@@ -24,3 +24,9 @@ jobs:
         with:
           persist-credentials: false
       - run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+      # An artifact holds whatever a repo puts in it. Next to our own checkout, it could bring that checkout's .git folder
+      - name: Artifacts are unpacked into a folder of their own
+        run: |
+          paths=$(yq --no-doc '.jobs[].steps[]? | select(.uses == "actions/download-artifact*") | .with.path // "none"' .github/workflows/*.yml)
+          echo "$paths"
+          ! grep -qx none <<< "$paths"
