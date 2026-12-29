@@ -1,4 +1,4 @@
-# Checks firebase-json.jq against the fixtures in tests/ (allowed/ must pass, denied/ must fail), and the workflow files.
+# Checks firebase-json.jq against the files in tests/, and the workflow files.
 name: Test
 on:
   push:
@@ -12,11 +12,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: |
-          fail=0
-          for f in tests/allowed/*.json; do jq -e --arg site s -f firebase-json.jq "$f" >/dev/null || { echo "::error::should pass: $f"; fail=1; }; done
-          for f in tests/denied/*.json; do jq -e --arg site s -f firebase-json.jq "$f" >/dev/null && { echo "::error::should fail: $f"; fail=1; }; done
-          exit $fail
+      - run: bash tests/run.sh
   workflows:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,1 @@
+{"hosting":{"site":"s","rewrites":[{"source":"/api/**","run":{"serviceId":"other","region":"us-central1"}}]}}
