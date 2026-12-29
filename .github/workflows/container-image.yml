@@ -1,0 +1,106 @@
+# Reusable workflow: build a repo's container image and push it to the registry that the machine at Google fetches from
+# (project nathangawith-com; what runs on the machine is in Nate314/home-backends).
+#
+# Trust model (enforced in Nate314/nathangawith-infra, main/images.tf):
+#   - Google only issues push credentials to tokens from THIS file on master, for a run on master of an allowlisted repo ID.
+#   - images.json (written by Terraform) maps each allowed repo to the one image it may push.
+#   - The repo's own code (docker build) runs in the build job, which never holds a credential.
+#
+# Caller (in an app's repo, .github/workflows/container-image.yml):
+#   on:
+#     push: { branches: [master] }
+#     schedule: [{ cron: '0 9 * * 0' }] # updates of what the image is built on; the machine restarts at 10:00 UTC
+#     workflow_dispatch:
+#   permissions: { contents: read, id-token: write }
+#   jobs:
+#     image:
+#       uses: Nate314/deployment-templates/.github/workflows/container-image.yml@master
+#       with:
+#         context: google   # folder with the Dockerfile; omit it when that is the top folder
+name: Container image
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        default: .
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: image-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Runs the repo's own code, which is why this job holds no credential.
+      - name: Build
+        env:
+          CONTEXT: ${{ inputs.context }}
+        run: | # without provenance, a push is one entry in the registry, which keeps only the two newest of each image
+          docker build --provenance=false --tag image --label "org.opencontainers.image.revision=$GITHUB_SHA" "$CONTEXT"
+          docker save image | gzip > "$RUNNER_TEMP/image.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: image
+          path: image
+      - uses: actions/checkout@v7
+        with:
+          repository: Nate314/deployment-templates
+          ref: master
+          path: templates
+          persist-credentials: false
+          sparse-checkout: images.json
+          sparse-checkout-cone-mode: false
+      - name: Check which image this repo may push
+        id: image
+        env:
+          REPO_ID: ${{ github.repository_id }}
+        run: |
+          name=$(jq -r --arg id "$REPO_ID" '.[$id].image // empty' templates/images.json)
+          if [ -z "$name" ]; then
+            echo "::error::$GITHUB_REPOSITORY ($REPO_ID) is not in images.json"; exit 1
+          fi
+          echo "name=us-central1-docker.pkg.dev/nathangawith-com/backends/$name" >> "$GITHUB_OUTPUT"
+      - id: auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/1038928222956/locations/global/workloadIdentityPools/github-images/providers/github
+          service_account: github-image-pusher@nathangawith-com.iam.gserviceaccount.com
+          token_format: access_token
+      - name: Push
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          echo "$TOKEN" | docker login --username oauth2accesstoken --password-stdin us-central1-docker.pkg.dev
+          docker load --input image/image.tar.gz
+          docker tag image "$IMAGE:latest"
+          docker tag image "$IMAGE:$GITHUB_SHA"
+          docker push --all-tags "$IMAGE"
